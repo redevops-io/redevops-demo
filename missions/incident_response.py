@@ -25,6 +25,7 @@ from agentic_os.mission.runtime import MissionRuntime  # noqa: E402
 from agentic_os.mission.store import EventStore  # noqa: E402
 from agentic_os.mission.types import ExecutionIntent, IntentStep  # noqa: E402
 
+from demo_common.authority import runtime_authority  # noqa: E402
 from demo_common.demo_approval import add_auto_approve_arg, demo_tenant, run_auto_approve  # noqa: E402
 from operators.operate.operator import build_operate_operator  # noqa: E402
 
@@ -67,14 +68,16 @@ class SimIncidentEnv:
         return (0, "ok", "")
 
 
-def build_runtime(env: "SimIncidentEnv | None" = None, sim: bool = True) -> MissionRuntime:
+def build_runtime(env: "SimIncidentEnv | None" = None, sim: bool = True, *, authority=None, test_policy=None) -> MissionRuntime:
     env = env if env is not None else (SimIncidentEnv() if sim else None)
     op = build_operate_operator(env=env)
     reg = CapabilityRegistry()
     reg.register(op.manifest)
     client = LocalOperatorClient({"operate": op})
-    rt = MissionRuntime(reg, Executor(client), store=EventStore())
-    rt.demo_simulated = isinstance(env, SimIncidentEnv)   # the auto-approve driver refuses non-simulated runtimes
+    simulated = isinstance(env, SimIncidentEnv)
+    rt = MissionRuntime(reg, Executor(client), store=EventStore(),
+                        **runtime_authority(simulated, authority=authority, test_policy=test_policy))
+    rt.demo_simulated = simulated   # the auto-approve driver refuses non-simulated runtimes
     return rt
 
 

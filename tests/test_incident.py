@@ -5,6 +5,7 @@ raise memory → verify healthy. Reject → production untouched, no fix applied
 """
 import missions.incident_response as ir
 from agentic_os.mission.types import MissionState
+from tests._authority import APPROVER  # noqa: E402
 
 
 def test_detects_diagnoses_gates_and_heals():
@@ -19,7 +20,7 @@ def test_detects_diagnoses_gates_and_heals():
     assert env.remediated is False  # nothing changed before approval
 
     pending = rt.repo.pending_human(m.id)
-    rt.approve(m.id, pending["node_id"], "approve")
+    rt.approve(m.id, pending["node_id"], "approve", principal=APPROVER)
     if m.state not in (MissionState.SUCCEEDED, MissionState.FAILED):
         rt.run(m.id)
     assert m.state == MissionState.SUCCEEDED
@@ -34,7 +35,7 @@ def test_reject_leaves_production_untouched():
     m = ir.create_incident_mission(rt)
     pending = rt.repo.pending_human(m.id)
 
-    rt.approve(m.id, pending["node_id"], "reject")
+    rt.approve(m.id, pending["node_id"], "reject", principal=APPROVER)
     if m.state == MissionState.RUNNING:
         rt.run(m.id)
     assert m.state != MissionState.SUCCEEDED

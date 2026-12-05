@@ -8,6 +8,7 @@ from agentic_os.mission.types import MissionState
 
 from operators.agentic_compliance import core as ccore
 from operators.agentic_privacy import core as pcore
+from tests._authority import APPROVER  # noqa: E402
 
 
 def _walk(rt, m, decision="approve", max_gates=6):
@@ -16,7 +17,7 @@ def _walk(rt, m, decision="approve", max_gates=6):
             break
         if m.state == MissionState.WAITING_HUMAN:
             pend = rt.repo.pending_human(m.id)
-            rt.approve(m.id, pend["node_id"], decision)
+            rt.approve(m.id, pend["node_id"], decision, principal=APPROVER)
         if m.state == MissionState.RUNNING:
             rt.run(m.id)
     return m
@@ -42,7 +43,7 @@ def test_compliance_reject_stops():
     rt = p.build_compliance_runtime(env)
     m = p.create_compliance_mission(rt)
     pend = rt.repo.pending_human(m.id)
-    rt.approve(m.id, pend["node_id"], "reject")
+    rt.approve(m.id, pend["node_id"], "reject", principal=APPROVER)
     if m.state == MissionState.RUNNING:
         rt.run(m.id)
     assert m.state != MissionState.SUCCEEDED

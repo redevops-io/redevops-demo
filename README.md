@@ -174,6 +174,26 @@ same tag, which the compose needs for the Sidekick image and the kernel's `apps/
 | agentic-privacy | 8244 | PII/data-map scan (active only where a data source exists) |
 | sidekick | 8000 | Projects cockpit + Mission Runtime governing the above |
 
+## Who approves, and what authorises side effects
+
+Kernel `v0.7.0` enforces two rules on every mission, and the demo states both explicitly (`demo_common/authority.py`):
+
+- **A gate is decided by an authenticated principal.** `approve_provision(..., principal=...)` and
+  `approve_all_gates(..., principal=...)` take the person deciding; there is no default identity. The isolated-demo
+  driver approves as its own preauthorization principal (below).
+- **A side-effecting step runs only under authority.** A simulated runtime (`SIM=1`, the default) runs under the named
+  test policy `redevops-demo-sim`, which the kernel records in each mission log and refuses in the production profile.
+  A real run (`SIM=0`) takes its authority from the kernel's durable authority store named by `AGENTIC_OS_AUTHORITY_DB`;
+  without it the side-effecting steps are refused. The builders also accept an explicit `authority=` or `test_policy=`.
+- **Operator services.** In simulation an operator's `/invoke` answers under the same named policy, limited to that
+  operator's own capabilities and waiving no approval: an `approval_required` capability still needs the kernel's signed
+  approval. With a control token alone and no such policy, a side-effecting call answers `403 execution authorization
+  required`. A real deployment shares `AGENTIC_OS_AUTHORITY_DB` between the runtime and the operators, so the operators
+  accept the runtime's execution authorizations.
+
+The deploy mission's verify step probes the deployed app: `create_deploy_mission(..., verify_host=..., verify_port=...)`.
+A simulated runtime uses a placeholder address it never connects to.
+
 ## Isolated demo auto-approval (`--auto-approve`)
 
 Every consequential gate in these missions normally waits for a human. For unattended demos,
@@ -220,7 +240,9 @@ The same flag exists on `missions.incident_response` and `missions.harden_images
   All processes must share ONE receipts path (it holds the lock and replay state); a second path for the same
   policy file is refused. A gate whose kernel approve failed 3 times is refused (`too_many_failures`) until
   `clear_failures` is called.
-- it approves through the same `MissionRuntime.approve` a human uses, with its own identity `demo_driver`.
+- it approves through the same `MissionRuntime.approve` a human uses, as its own principal `demo_driver`: a service
+  principal issued by the kernel's authentication layer with method `preauthorization` (the allowlist is the standing
+  preauthorization) and limited to the policy's demo tenant, so the kernel also refuses it for any other tenant.
   The kernel's own gates are untouched: provision still needs the approved `plan_digest`, configure is still
   its own gate, and the runtime still mints the signed approval token the operator verifies. The driver
   cannot forge or bypass any of it.

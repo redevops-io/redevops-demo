@@ -24,6 +24,7 @@ from agentic_os.mission.runtime import MissionRuntime  # noqa: E402
 from agentic_os.mission.store import EventStore  # noqa: E402
 from agentic_os.mission.types import ExecutionIntent, IntentStep  # noqa: E402
 
+from demo_common.authority import runtime_authority  # noqa: E402
 from demo_common.demo_approval import add_auto_approve_arg, demo_tenant, run_auto_approve  # noqa: E402
 from operators.edge_sentinel.operator import build_edge_sentinel_operator  # noqa: E402
 from operators.edge_sentinel import core  # noqa: E402
@@ -75,14 +76,16 @@ class SimEcrEnv:
         return (0, "ok", "")
 
 
-def build_runtime(env: "SimEcrEnv | None" = None, sim: bool = True) -> MissionRuntime:
+def build_runtime(env: "SimEcrEnv | None" = None, sim: bool = True, *, authority=None, test_policy=None) -> MissionRuntime:
     env = env if env is not None else (SimEcrEnv() if sim else None)
     sentinel = build_edge_sentinel_operator(ecr=env, run=(env.run if env else None))
     reg = CapabilityRegistry()
     reg.register(sentinel.manifest)
     client = LocalOperatorClient({"edge-sentinel": sentinel})
-    rt = MissionRuntime(reg, Executor(client), store=EventStore())
-    rt.demo_simulated = isinstance(env, SimEcrEnv)   # the auto-approve driver refuses non-simulated runtimes
+    simulated = isinstance(env, SimEcrEnv)
+    rt = MissionRuntime(reg, Executor(client), store=EventStore(),
+                        **runtime_authority(simulated, authority=authority, test_policy=test_policy))
+    rt.demo_simulated = simulated   # the auto-approve driver refuses non-simulated runtimes
     return rt
 
 
