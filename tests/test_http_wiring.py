@@ -14,6 +14,8 @@ from agentic_os.mission.types import MissionState  # noqa: E402
 from missions.harden_images import SimEcrEnv  # noqa: E402
 from operators.edge_sentinel.operator import build_edge_sentinel_operator  # noqa: E402
 from infra.operator import build_infra_operator  # noqa: E402
+from demo_common.authority import sim_operator_policy  # noqa: E402
+from tests._authority import APPROVER  # noqa: E402
 
 
 def control_headers() -> dict:
@@ -23,6 +25,9 @@ def control_headers() -> dict:
 
 
 def _mount(op) -> TestClient:
+    """Mount an operator as operators/service.py does in simulation: under the demo's simulation policy (its own
+    capabilities, no approval waived), so the runtime's signed approval is what lets an approval_required call run."""
+    op.test_policy = sim_operator_policy(op)
     app = FastAPI()
     app.include_router(op.router())
     return TestClient(app)
@@ -51,13 +56,13 @@ def _http_deploy():
         raise KeyError(url)
 
     urls = {"infra": "http://infra", "edge-sentinel": "http://edge-sentinel"}
-    rt = dop.build_http_runtime(urls, transport=transport)
-    m = dop.create_deploy_mission(rt)
+    rt = dop.build_http_runtime(urls, transport=transport, sim=True)   # the operators serve their simulators
+    m = dop.create_deploy_mission(rt, verify_host=dop.SIM_VERIFY_HOST)
 
     # scan + plan ran over HTTP; paused at the provision gate
     assert m.state == MissionState.WAITING_HUMAN
     pend = rt.repo.pending_human(m.id)
-    dop.approve_all_gates(rt, m.id)  # provision (with plan_digest) then configure: two mandatory gates
+    dop.approve_all_gates(rt, m.id, principal=APPROVER)  # provision (with plan_digest) then configure: two mandatory gates
     if m.state not in (MissionState.SUCCEEDED, MissionState.FAILED):
         rt.run(m.id)
     return m

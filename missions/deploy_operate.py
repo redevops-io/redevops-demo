@@ -34,6 +34,7 @@ from agentic_os.mission.runtime import MissionRuntime  # noqa: E402
 from agentic_os.mission.store import EventStore  # noqa: E402
 from infra.operator import build_infra_operator  # noqa: E402
 
+from demo_common.authority import require_principal, runtime_authority  # noqa: E402
 from demo_common.simmode import sim_enabled  # noqa: E402
 from demo_common.demo_approval import (  # noqa: E402
     add_auto_approve_arg, approval_edit, demo_tenant, plan_digest_of, run_auto_approve)
@@ -108,7 +109,9 @@ def _use_sim_deploy_root() -> None:
     core.TF_ROOT = _SIM_ROOT
 
 
-def build_runtime(sim: bool = True) -> MissionRuntime:
+def build_runtime(sim: bool = True, *, authority=None, test_policy=None) -> MissionRuntime:
+    """In-process runtime. Side effects are authorised by `authority` / `test_policy` when given; otherwise a simulated
+    run uses the named simulation policy and a real run the configured authority store (demo_common.authority)."""
     if sim:
         _use_sim_deploy_root()
     run = _sim_runner if sim else None
@@ -119,17 +122,23 @@ def build_runtime(sim: bool = True) -> MissionRuntime:
     reg.register(infra.manifest)
     reg.register(scanner.manifest)
     client = LocalOperatorClient({"infra": infra, "scanner": scanner})
-    rt = MissionRuntime(reg, Executor(client), store=EventStore())
+    rt = MissionRuntime(reg, Executor(client), store=EventStore(),
+                        **runtime_authority(sim, authority=authority, test_policy=test_policy))
     rt.demo_simulated = bool(sim)   # DemoApprovalDriver refuses any runtime that is not the $0 simulator
     return rt
 
 
-def build_http_runtime(operator_urls: dict, transport=None) -> MissionRuntime:
+def build_http_runtime(operator_urls: dict, transport=None, *, sim: bool = False, authority=None,
+                       test_policy=None) -> MissionRuntime:
     """SIM=0 path: the mission drives the operator *services* over HTTP `/invoke`.
 
     operator_urls maps operator name → base URL (e.g. {"infra": "http://infra:8230",
     "edge-sentinel": "http://edge-sentinel:8241"}). Manifests are built locally for planning;
     execution goes over the wire via HTTPOperatorClient. `transport` is injectable for tests.
+
+    Side effects: `authority` / `test_policy` when given; otherwise `sim=True` (operators serving their simulators) uses
+    the named simulation policy, and a real run the authority store the caller configured (AGENTIC_OS_AUTHORITY_DB),
+    which the operators must share to accept the runtime's execution authorizations.
     """
     from agentic_os.mission.operators import HTTPOperatorClient
     from operators.edge_sentinel.operator import build_edge_sentinel_operator
@@ -140,35 +149,52 @@ def build_http_runtime(operator_urls: dict, transport=None) -> MissionRuntime:
     reg.register(infra.manifest)
     reg.register(sentinel.manifest)
     client = HTTPOperatorClient(operator_urls, transport=transport)
-    return MissionRuntime(reg, Executor(client), store=EventStore())
+    return MissionRuntime(reg, Executor(client), store=EventStore(),
+                          **runtime_authority(sim, authority=authority, test_policy=test_policy))
 
 
-def create_deploy_mission(rt: MissionRuntime, goal: str = "Deploy the redevops-demo repo to AWS", tenant: str = ""):
+# The address the simulated deployment answers on. Simulation never connects to it: the probe is canned
+# (`http_get=lambda url: 200`) and the host is numeric, so nothing is resolved either. It has to pass the infra
+# operator's verification-target policy (a public address), so it is one from an AS112 sink block (RFC 7535).
+SIM_VERIFY_HOST = "192.31.196.1"
+
+
+def create_deploy_mission(rt: MissionRuntime, goal: str = "Deploy the redevops-demo repo to AWS", tenant: str = "",
+                          *, verify_host: str = "", verify_port: int = 8000):
+    """Create and start the deploy mission. `verify_host`/`verify_port` name the deployed app that `infra.verify` probes
+    (kernel >= v0.7.0 fails the mission when the probe reports an error, and a probe with no host does). A simulated
+    runtime defaults to SIM_VERIFY_HOST; a real run must name its target. The target reaches only the verify step."""
     # scan:read → placeholder scanner (local build_runtime); ecr:read → edge-sentinel (HTTP/SIM=0 path).
     # Both provide `image_scanned`; granting both lets one mission definition drive either scanner.
     grants = ["infra:read", "infra:write", "scan:read", "ecr:read"]
-    m = rt.create_mission(goal, policy_refs=grants, template="deploy_app", tenant=tenant)
+    host = verify_host or (SIM_VERIFY_HOST if getattr(rt, "demo_simulated", False) else "")
+    target = {"selected_capability": "infra.verify", "inputs": {"host": host, "port": verify_port}} if host else {}
+    m = rt.create_mission(goal, policy_refs=grants, template="deploy_app", tenant=tenant, **target)
     rt.run(m.id)
     return m
 
 
-def approve_provision(rt: MissionRuntime, mission_id: str, node_id: str, decision: str = "approve"):
-    """Resolve a gate as a human approver would. Kernel >= v0.3.26 refuses `terraform apply` unless the approval
-    carries the digest of the plan the human saw (`plan_digest_required`), so a provision approve passes it as the
-    typed edit. Other gates (e.g. infra.configure) take a plain approve."""
+def approve_provision(rt: MissionRuntime, mission_id: str, node_id: str, decision: str = "approve", *, principal):
+    """Resolve a gate as `principal` (the authenticated person deciding; kernel >= v0.7.0 refuses a decision without
+    one). Kernel >= v0.3.26 refuses `terraform apply` unless the approval carries the digest of the plan the human saw
+    (`plan_digest_required`), so a provision approve passes it as the typed edit. Other gates (e.g. infra.configure)
+    take a plain approve."""
+    principal = require_principal(principal, action=decision)
     if decision != "approve":
-        return rt.approve(mission_id, node_id, decision)
+        return rt.approve(mission_id, node_id, decision, principal=principal)
     edit = approval_edit(rt, mission_id, rt._capability_of(mission_id, node_id))
-    return rt.approve(mission_id, node_id, decision, edit=edit) if edit else rt.approve(mission_id, node_id, decision)
+    if edit:
+        return rt.approve(mission_id, node_id, decision, edit=edit, principal=principal)
+    return rt.approve(mission_id, node_id, decision, principal=principal)
 
 
-def approve_all_gates(rt: MissionRuntime, mission_id: str, max_gates: int = 8) -> None:
-    """Human-style approval of every consecutive gate (provision, then configure) -- for tests / manual runs."""
+def approve_all_gates(rt: MissionRuntime, mission_id: str, max_gates: int = 8, *, principal) -> None:
+    """Approval of every consecutive gate (provision, then configure) by `principal` -- for tests / manual runs."""
     for _ in range(max_gates):
         pending = rt.repo.pending_human(mission_id)
         if not pending:
             return
-        approve_provision(rt, mission_id, pending["node_id"])
+        approve_provision(rt, mission_id, pending["node_id"], principal=principal)
 
 
 def preflight_gate(session_factory=None, check_cloud: bool = True):

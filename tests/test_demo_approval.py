@@ -131,13 +131,18 @@ def test_goes_through_kernel_approve_with_plan_digest(env, clock, tmp_path):
     rt, m = mission()
     seen = []
 
-    def spy(mid, node, decision, edit=None):
-        seen.append((node, decision, edit))
-        return rt.approve(mid, node, decision, edit=edit)
+    def spy(mid, node, decision, edit=None, *, principal):
+        seen.append((node, decision, edit, principal))
+        return rt.approve(mid, node, decision, edit=edit, principal=principal)
     driver(rt, env, clock, tmp_path, approve_fn=spy).drive(m.id)
     assert m.state == MissionState.SUCCEEDED
     assert seen[0][1] == "approve" and seen[0][2] == {"plan_digest": dop.plan_digest_of(rt, m.id)} != {}
     assert seen[1][2] is None   # configure: plain approve, exactly what a human sends
+    # the driver approves as its preauthorization principal, limited to the demo tenant, and the kernel records it
+    who = seen[0][3]
+    assert (who.id, who.kind, who.tenant, who.method) == (da.ACTOR, "service", TENANT, "preauthorization")
+    granted = [e["payload"] for e in rt.repo.timeline(m.id) if e["type"] == "ApprovalGranted"]
+    assert granted and all(g.get("approver") == da.ACTOR for g in granted)
 
 
 def test_action_digest_is_sha256_of_canonical_json():
@@ -578,7 +583,7 @@ def test_kernel_failure_is_refusal_and_does_not_burn_digest(env, clock, tmp_path
 def test_error_after_kernel_recorded_grant_burns_digest(env, clock, tmp_path):
     rt, m = mission()
 
-    def grant_then_raise(mid, node, decision, edit=None):
+    def grant_then_raise(mid, node, decision, edit=None, *, principal):
         rt.store.append("ApprovalGranted", mid, {"node_id": node, "edit": edit, "capability": "infra.provision"})
         raise RuntimeError("after grant")
     drv = driver(rt, env, clock, tmp_path, approve_fn=grant_then_raise)

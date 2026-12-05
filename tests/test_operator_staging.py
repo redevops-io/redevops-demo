@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 import missions.harden_images as hm  # noqa: E402
 from agentic_os.mission.types import MissionState  # noqa: E402
 from demo_common import demo_approval as da  # noqa: E402
+from demo_common.authority import SIM_POLICY_NAME, sim_operator_policy  # noqa: E402
 from demo_common.demo_approval import DemoApprovalDriver  # noqa: E402
 from operators.agentic_compliance.operator import build_compliance_operator  # noqa: E402
 from operators.agentic_privacy.operator import build_privacy_operator  # noqa: E402
@@ -40,14 +41,23 @@ class Recorder:
         return (0, "ok", "")
 
 
-def _client(op):
+def _client(op, *, sim_policy=True):
+    """Mount the operator as operators/service.py does in simulation: under the demo's simulation policy, which lists
+    the operator's own capabilities and waives no approval (kernel >= v0.7.0 refuses a side-effecting /invoke that has
+    neither an envelope, an execution authorization nor such a policy)."""
+    if sim_policy:
+        op.test_policy = sim_operator_policy(op)
     app = FastAPI()
     app.include_router(op.router())
     return TestClient(app)
 
 
+def _post(c, cap, inputs):
+    return c.post("/invoke", json={"capability": cap, "inputs": inputs}, headers=control_headers())
+
+
 def _invoke(c, cap, inputs):
-    return c.post("/invoke", json={"capability": cap, "inputs": inputs}, headers=control_headers()).json()["result"]
+    return _post(c, cap, inputs).json()["result"]
 
 
 class FakeEcr:
@@ -77,6 +87,27 @@ def test_direct_invoke_stages_without_running(cap):
     r = _invoke(_client(op), cap, inputs)
     assert r["status"] == "pending_approval" and r["executed"] is False
     assert rec.calls == []
+
+
+@pytest.mark.parametrize("cap", ["sentinel.harden", "sentinel.rollout", "incident.remediate",
+                                 "compliance.remediate", "privacy.remediate"])
+def test_control_token_alone_is_refused_and_runs_nothing(cap):
+    """Without an envelope, an execution authorization or a simulation policy, a side-effecting call is refused (403)
+    before it is even staged, and the caller is not told why."""
+    rec, ops = _ops()
+    op, inputs = ops[cap]
+    r = _post(_client(op, sim_policy=False), cap, {**inputs, "_approval": True})
+    assert r.status_code == 403 and "execution authorization required" in r.text
+    assert rec.calls == []
+
+
+def test_simulation_policy_lists_only_the_operators_capabilities_and_waives_nothing():
+    _, ops = _ops()
+    for cap, (op, _) in ops.items():
+        pol = sim_operator_policy(op)
+        assert pol.name == SIM_POLICY_NAME and pol.unapproved == () and pol.compensate == ()
+        assert set(pol.allow) == {c.name for c in op.manifest.capabilities} and cap in pol.allow
+        assert not pol.anonymous_operators
 
 
 @pytest.mark.parametrize("cap", ["sentinel.harden", "sentinel.rollout", "incident.remediate",

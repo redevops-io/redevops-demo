@@ -7,6 +7,7 @@ import missions.harden_images as hm
 from agentic_os.mission.types import MissionState
 
 from operators.edge_sentinel import core
+from tests._authority import APPROVER  # noqa: E402
 
 
 def test_scan_reports_findings_then_hardens_on_approval():
@@ -21,14 +22,14 @@ def test_scan_reports_findings_then_hardens_on_approval():
     assert env.hardened is False  # nothing rebuilt before approval
 
     # approve → harden (rebuild+push) → rollout → re-scan
-    rt.approve(m.id, pending["node_id"], "approve")
+    rt.approve(m.id, pending["node_id"], "approve", principal=APPROVER)
     if m.state not in (MissionState.SUCCEEDED, MissionState.FAILED):
         rt.run(m.id)
     # the rollout restart is its own approval-gated step
     assert m.state == MissionState.WAITING_HUMAN
     assert env.hardened is True and env.restarted is False
     pending = rt.repo.pending_human(m.id)
-    rt.approve(m.id, pending["node_id"], "approve")
+    rt.approve(m.id, pending["node_id"], "approve", principal=APPROVER)
     if m.state not in (MissionState.SUCCEEDED, MissionState.FAILED):
         rt.run(m.id)
     assert m.state == MissionState.SUCCEEDED
@@ -45,7 +46,7 @@ def test_reject_gate_hardens_nothing():
     m = hm.create_harden_mission(rt)
     pending = rt.repo.pending_human(m.id)
 
-    rt.approve(m.id, pending["node_id"], "reject")
+    rt.approve(m.id, pending["node_id"], "reject", principal=APPROVER)
     if m.state == MissionState.RUNNING:
         rt.run(m.id)
     assert m.state != MissionState.SUCCEEDED

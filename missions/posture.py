@@ -22,6 +22,7 @@ from agentic_os.mission.runtime import MissionRuntime  # noqa: E402
 from agentic_os.mission.store import EventStore  # noqa: E402
 from agentic_os.mission.types import ExecutionIntent, IntentStep  # noqa: E402
 
+from demo_common.authority import runtime_authority  # noqa: E402
 from operators.agentic_compliance.operator import build_compliance_operator  # noqa: E402
 from operators.agentic_privacy.operator import build_privacy_operator  # noqa: E402
 
@@ -64,18 +65,20 @@ class SimPrivacyEnv:
         return (0, "ok", "")
 
 
-def build_compliance_runtime(env=None) -> MissionRuntime:
+def build_compliance_runtime(env=None, *, authority=None, test_policy=None) -> MissionRuntime:
     env = env or SimComplianceEnv()
     op = build_compliance_operator(env=env)
     reg = CapabilityRegistry(); reg.register(op.manifest)
-    return MissionRuntime(reg, Executor(LocalOperatorClient({"agentic-compliance": op})), store=EventStore())
+    return MissionRuntime(reg, Executor(LocalOperatorClient({"agentic-compliance": op})), store=EventStore(),
+                          **runtime_authority(isinstance(env, SimComplianceEnv), authority=authority, test_policy=test_policy))
 
 
-def build_privacy_runtime(env=None) -> MissionRuntime:
+def build_privacy_runtime(env=None, *, authority=None, test_policy=None) -> MissionRuntime:
     env = env or SimPrivacyEnv()
     op = build_privacy_operator(env=env)
     reg = CapabilityRegistry(); reg.register(op.manifest)
-    return MissionRuntime(reg, Executor(LocalOperatorClient({"agentic-privacy": op})), store=EventStore())
+    return MissionRuntime(reg, Executor(LocalOperatorClient({"agentic-privacy": op})), store=EventStore(),
+                          **runtime_authority(isinstance(env, SimPrivacyEnv), authority=authority, test_policy=test_policy))
 
 
 def create_compliance_mission(rt, goal="Scan cluster posture and remediate compliance findings"):

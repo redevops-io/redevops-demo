@@ -64,6 +64,12 @@ def build_operator():
 
 
 op = build_operator()
+if SIM and op.test_policy is None:
+    # Kernel >= v0.7.0: a side-effecting /invoke needs an envelope, an execution authorization or, outside production, a named test
+    # policy. A simulating operator answers under the demo's simulation policy: its own capabilities only, no approval waived (an
+    # approval_required capability still needs the kernel's signed approval). The kernel ignores it in the production profile.
+    from demo_common.authority import sim_operator_policy
+    op.test_policy = sim_operator_policy(op)
 app = FastAPI(title=f"{OPERATOR} operator")
 app.include_router(op.router())
 

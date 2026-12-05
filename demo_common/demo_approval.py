@@ -21,6 +21,11 @@ NOT A SECURITY BOUNDARY: this is a safety interlock against accidents (a demo po
 stray flag). A local actor who controls the process environment, the policy file or the Python process can defeat
 it. Real protection comes from the demo tenant/credentials being disposable and from the kernel's own gates.
 
+Who approves (kernel >= v0.7.0 takes an authenticated principal): the allowlist is a standing preauthorization, so
+once every check above has passed the driver approves as the service principal `demo_driver`, issued by the kernel's
+authentication layer with method `preauthorization` and limited to the policy's demo tenant. The kernel then also
+refuses it for a mission of any other tenant.
+
 Every decision (approved or refused) is recorded as a receipt: a `DemoAutoApproval` event in the mission's own
 event log plus a line in a JSONL receipt file. Approval is written to the log BEFORE the kernel is called.
 """
@@ -497,10 +502,11 @@ class DemoApprovalDriver:
             intent = self._write(INTENT_EVENT, "intent", "approve", base)     # audit first; fail closed if unwritable
             try:
                 # the same authenticated entry point a human approver uses; the kernel enforces every gate on it
+                principal = driver_principal(pol.tenant)
                 if edit is not None:
-                    self._approve(mission_id, req.node_id, "approve", edit=edit)
+                    self._approve(mission_id, req.node_id, "approve", edit=edit, principal=principal)
                 else:
-                    self._approve(mission_id, req.node_id, "approve")
+                    self._approve(mission_id, req.node_id, "approve", principal=principal)
             except Exception as e:  # noqa: BLE001 -- kernel refused or failed; the mission stays parked/as-is
                 granted = self._grants(mission_id, req.node_id) > before   # did the kernel record the approval?
                 self._write(RESULT_EVENT, "result", "approve" if granted else "failed", base,
@@ -651,6 +657,12 @@ class DemoApprovalDriver:
                 out.append({"decision": "refused", "code": e.code, "reason": e.reason, "actor": ACTOR})
                 break
         return out
+
+
+def driver_principal(tenant: str):
+    """The principal the driver approves as: the allowlist's standing preauthorization, for the demo tenant only."""
+    from demo_common.authority import operator_principal  # noqa: PLC0415 -- imports the kernel
+    return operator_principal(ACTOR, tenant, method="preauthorization")
 
 
 # -- CLI glue shared by the mission drivers (`--auto-approve`) ------------------------------------
